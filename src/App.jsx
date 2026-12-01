@@ -2620,7 +2620,8 @@ function messageDdfpt(r,nom,signataire,nouvelleDate){
     r.reason&&"Travaux prévus : "+r.reason.replace(/\s*\n\s*/g," "),
   ].filter(Boolean);
   return {
-    subject:(nouvelleDate?"Nouvelle date – ":"")+"Autorisation d'entrée d'un véhicule – Atelier I – "+jourTxt(r.day,true),
+    subject:(nouvelleDate?"Nouvelle date – ":"")+
+      [r.clientName,[r.brand,r.model].filter(Boolean).join(" "),"Atelier I"].filter(Boolean).join(", ")+" – "+jourTxt(r.day,true),
     body:"Bonjour"+(nom?" "+nom:"")+",\n\n"+
       "Est-il possible d'autoriser l'entrée du véhicule suivant à l'Atelier I ?\n\n"+
       lignes.map(l=>"- "+l).join("\n")+"\n\n"+
@@ -2649,6 +2650,58 @@ const etatDdfpt=(r)=>!r.ddfptSentAt?"a_faire":(r.ddfptDay!==r.day||(r.ddfptTime|
 const envoiDdfptTxt=(r)=>"le "+fD(r.ddfptSentAt)+" à "+hm(r.ddfptSentAt).replace(":","h")+(r.ddfptSentBy?" par "+r.ddfptSentBy:"");
 const listeAdresses=(s)=>String(s||"").split(/[,;]/).map(a=>a.trim()).filter(Boolean);
 
+// Adresse du DDFPT, formule d'appel, copies : champs communs à la fenêtre
+// d'envoi et à l'onglet d'administration.
+function ChampsDdfpt({ to, sto, nom, snom, cc, scc }) {
+  return (
+    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(220px,1fr))",gap:10}}>
+      <Inp label="Adresse du DDFPT *" value={to} onChange={sto} placeholder="prenom.nom@ac-toulouse.fr" type="email"/>
+      <Inp label="Nom dans « Bonjour … »" value={nom} onChange={snom} placeholder="Monsieur Dupont"/>
+      <div style={{gridColumn:"1 / -1"}}>
+        <Inp label="Copie de chaque envoi (adresses séparées par des virgules)" value={cc} onChange={scc} placeholder="vous@ac-toulouse.fr"/>
+      </div>
+      {to&&!isMail(to)&&<div style={{gridColumn:"1 / -1",color:"#b91c1c",fontSize:12}}>Adresse du DDFPT incomplète.</div>}
+    </div>
+  );
+}
+// Administration → Envoi DDFPT : régler les adresses sans passer par un rendez-vous.
+function ReglagesDdfpt({ user, notify }) {
+  const [reg,sreg]=useState(null);
+  const [to,sto]=useState(""), [nom,snom]=useState(""), [cc,scc]=useState("");
+  const [busy,sbusy]=useState(false);
+  useEffect(()=>{
+    let vivant=true;
+    listSettings().then(s=>{ if(!vivant)return; sreg(s); sto(s.ddfpt_email||""); snom(s.ddfpt_nom||""); scc(s.ddfpt_copie||""); })
+      .catch(e=>{ if(vivant){ sreg({}); notify("Réglages illisibles : "+(e.message||e),"error"); } });
+    return ()=>{ vivant=false; };
+  },[]); // eslint-disable-line react-hooks/exhaustive-deps
+  const modifie=reg&&(to.trim()!==(reg.ddfpt_email||"")||cc.trim()!==(reg.ddfpt_copie||"")||nom.trim()!==(reg.ddfpt_nom||""));
+  const enregistrer=async()=>{
+    if(!isMail(to)){notify("Adresse du DDFPT invalide","error");return;}
+    const mauvaise=listeAdresses(cc).find(a=>!isMail(a));
+    if(mauvaise){notify("Adresse en copie invalide : "+mauvaise,"error");return;}
+    sbusy(true);
+    try{ await saveSettings({ddfpt_email:to,ddfpt_nom:nom,ddfpt_copie:cc},user.name);
+      sreg({ddfpt_email:to.trim(),ddfpt_nom:nom.trim(),ddfpt_copie:cc.trim()}); notify("Réglages DDFPT enregistrés"); }
+    catch(e){ notify("Erreur : "+(e.message||e),"error"); }
+    finally{ sbusy(false); }
+  };
+  return (
+    <Crd style={{maxWidth:720}}>
+      <h3 style={{color:"#2563eb",fontSize:15,fontWeight:700,margin:"0 0 6px"}}>📮 Envoi DDFPT</h3>
+      <p style={{color:C.sub,fontSize:13,margin:"0 0 14px"}}>
+        Destinataire des demandes d'autorisation d'entrée à l'Atelier I (Planning → fiche d'un rendez-vous → « ✉️ Envoi DDFPT »).
+        Chaque demande part aussi aux adresses en copie.</p>
+      {!reg?<p style={{color:C.mut,fontSize:13}}>Chargement…</p>:(<>
+        <ChampsDdfpt to={to} sto={sto} nom={nom} snom={snom} cc={cc} scc={scc}/>
+        <div style={{display:"flex",justifyContent:"flex-end",gap:10,marginTop:14}}>
+          <Btn onClick={enregistrer} disabled={busy||!modifie}>{busy?"Enregistrement…":modifie?"💾 Enregistrer":"✓ Enregistré"}</Btn>
+        </div>
+      </>)}
+    </Crd>
+  );
+}
+
 function DdfptModal({ r, user, auto, onSent, onClose, notify }) {
   const isAdmin=user.role==="admin";
   const signataire=r.createdBy||user.name;           // l'enseignant qui a pris le rendez-vous
@@ -2656,7 +2709,6 @@ function DdfptModal({ r, user, auto, onSent, onClose, notify }) {
   const [reg,sreg]=useState(null);                   // réglages enregistrés
   const [to,sto]=useState(""), [cc,scc]=useState(""), [nom,snom]=useState("");
   const [subject,ssub]=useState(""), [body,sbody]=useState("");
-  const [reglages,sreglages]=useState(false);
   const [busy,sbusy]=useState(false);
   useEffect(()=>{
     let vivant=true;
@@ -2701,23 +2753,22 @@ function DdfptModal({ r, user, auto, onSent, onClose, notify }) {
       {etat==="envoye"&&<div style={{padding:"9px 12px",borderRadius:9,background:"#f0fdf4",border:"1px solid #86efac",color:"#166534",fontSize:13,marginBottom:12}}>
         ✓ Une demande a déjà été envoyée {envoiDdfptTxt(r)}.</div>}
       {!reg?<p style={{color:C.mut,fontSize:13}}>Préparation du message…</p>:(<>
-        <div style={{marginBottom:12}}>
-          {champ("À",to)}
-          {champ("Copie",copies.join(", ")||"—")}
-          {champ("Pièce jointe","📎 Demande d'entrée (PDF récapitulatif)")}
-        </div>
-        {isAdmin&&(
-          <div style={{marginBottom:12}}>
-            <button onClick={()=>sreglages(v=>!v)} style={{background:"none",border:"none",padding:0,cursor:"pointer",fontSize:12,color:C.sub,fontWeight:600,fontFamily:"inherit"}}>
-              {reglages?"▾":"▸"} ⚙️ Adresses et destinataire (administrateur)</button>
-            {reglages&&(
-              <div style={{display:"grid",gap:10,marginTop:8,padding:12,borderRadius:10,background:"#f8fafc",border:"1px solid "+C.bdr}}>
-                <Inp label="Adresse du DDFPT" value={to} onChange={sto} placeholder="prenom.nom@ac-toulouse.fr"/>
-                <Inp label="Nom dans la formule d'appel" value={nom} onChange={changerNom} placeholder="Monsieur Dupont"/>
-                <Inp label="Copie à (adresses séparées par des virgules)" value={cc} onChange={scc} placeholder="vous@ac-toulouse.fr"/>
-                {modifie&&<div><Btn sm onClick={memoriser}>💾 Enregistrer pour les prochains envois</Btn></div>}
+        {isAdmin?(
+          <div style={{marginBottom:12,padding:12,borderRadius:10,background:"#f8fafc",border:"1px solid "+C.bdr}}>
+            <ChampsDdfpt to={to} sto={sto} nom={nom} snom={changerNom} cc={cc} scc={scc}/>
+            {modifie&&(
+              <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",marginTop:10}}>
+                <Btn sm onClick={memoriser}>💾 Enregistrer pour les prochains envois</Btn>
+                <span style={{fontSize:12,color:C.mut}}>Sinon, le changement ne vaut que pour cet envoi.</span>
               </div>
             )}
+            <div style={{fontSize:12,color:C.mut,marginTop:8}}>📎 Pièce jointe : demande d'entrée (PDF récapitulatif)</div>
+          </div>
+        ):(
+          <div style={{marginBottom:12}}>
+            {champ("À",to)}
+            {champ("Copie",copies.join(", ")||"—")}
+            {champ("Pièce jointe","📎 Demande d'entrée (PDF récapitulatif)")}
           </div>
         )}
         <div style={{marginBottom:10}}><Inp label="Objet" value={subject} onChange={ssub}/></div>
@@ -4012,7 +4063,7 @@ function ClientRow({ c, orders, vehicles, onSave, onDelete, onAddVehicle, onDelV
   );
 }
 
-function AdminPanel({ students, staff, orders, tariffs, reloadTariffs, clients, reloadClients, cVehicles, reloadCVehicles, isAdmin, notify, reloadStudents, reloadStaff, currentId }) {
+function AdminPanel({ students, staff, orders, tariffs, reloadTariffs, clients, reloadClients, cVehicles, reloadCVehicles, isAdmin, notify, reloadStudents, reloadStaff, currentId, user }) {
   const [tab,st]=useState("students");
   const [nu,snu]=useState({name:"",group:CLASSES[0],password:""});
   const [busy,sbusy]=useState(false);
@@ -4105,8 +4156,8 @@ function AdminPanel({ students, staff, orders, tariffs, reloadTariffs, clients, 
         <h2 style={{color:C.txt,fontSize:20,fontWeight:700,margin:0}}>⚙️ Administration</h2>
         <Btn sm onClick={()=>csvExport(toCSV(orders),"DMS_Export_"+today()+".csv")} style={{background:"#065f46"}}>⬇ Export complet</Btn>
       </div>
-      <div style={{display:"flex",gap:8,marginBottom:16}}>
-        {[["students","🎓 Élèves"],["staff","👤 Personnel"],["clients","🧑‍🔧 Clients"],...(isAdmin?[["tariffs","💶 Tarifs"]]:[]),["stats","📊 Statistiques"]].map(([id,l])=>(
+      <div style={{display:"flex",gap:8,marginBottom:16,flexWrap:"wrap"}}>
+        {[["students","🎓 Élèves"],["staff","👤 Personnel"],["clients","🧑‍🔧 Clients"],...(isAdmin?[["tariffs","💶 Tarifs"],["ddfpt","📮 Envoi DDFPT"]]:[]),["stats","📊 Statistiques"]].map(([id,l])=>(
           <button key={id} onClick={()=>st(id)} style={{padding:"8px 16px",borderRadius:6,cursor:"pointer",fontSize:13,border:"1px solid "+(tab===id?"#2563eb":C.bdr),background:tab===id?C.acc:"transparent",color:tab===id?"#fff":C.sub}}>{l}</button>
         ))}
       </div>
@@ -4274,6 +4325,7 @@ function AdminPanel({ students, staff, orders, tariffs, reloadTariffs, clients, 
           )}
         </div>
       )}
+      {tab==="ddfpt"&&isAdmin&&<ReglagesDdfpt user={user} notify={notify}/>}
       {tab==="stats"&&(
         <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(170px,1fr))",gap:12}}>
           {stats.map(s=><Crd key={s.l} style={{textAlign:"center"}}><div style={{fontSize:34,fontWeight:700,color:s.c}}>{s.v}</div><div style={{fontSize:12,color:C.sub,marginTop:4}}>{s.l}</div></Crd>)}
@@ -4653,7 +4705,7 @@ export default function DMSApp() {
     if(page==="doc-form")     return <DocForm kind={docKind} initial={selDoc?documents.find(d=>d.id===selDoc):null} orders={orders} documents={documents} tariffs={tariffs} clients={clients} reloadClients={reloadClients} addDocument={addDocument} editDocument={editDocument} removeDocument={removeDocument} isAdmin={isAdmin} user={cu} nav={nav} notify={notify}/>;
     if(page==="history")      return<HistoryView orders={orders} documents={documents} nav={nav} selOrd={ssi} openDoc={openDoc}/>;
     if(page==="account")      return isStaff?<AccountPanel user={cu} orders={orders} documents={documents} students={students} notify={notify}/>:null;
-    if(page==="admin")        return isStaff?<AdminPanel students={students} staff={staff} orders={orders} tariffs={tariffs} reloadTariffs={reloadTariffs} clients={clients} reloadClients={reloadClients} cVehicles={cVehicles} reloadCVehicles={reloadClientVehicles} isAdmin={isAdmin} notify={notify} reloadStudents={reloadStudents} reloadStaff={reloadStaff} currentId={cu.id}/>:null;
+    if(page==="admin")        return isStaff?<AdminPanel students={students} staff={staff} orders={orders} tariffs={tariffs} reloadTariffs={reloadTariffs} clients={clients} reloadClients={reloadClients} cVehicles={cVehicles} reloadCVehicles={reloadClientVehicles} isAdmin={isAdmin} notify={notify} reloadStudents={reloadStudents} reloadStaff={reloadStaff} currentId={cu.id} user={cu}/>:null;
     return null;
   };
   return (

@@ -2649,6 +2649,9 @@ td{padding:8px 10px;border-bottom:1px solid #ddd;font-weight:bold;white-space:pr
 const etatDdfpt=(r)=>!r.ddfptSentAt?"a_faire":(r.ddfptDay!==r.day||(r.ddfptTime||"")!==(r.time||""))?"modifie":"envoye";
 const envoiDdfptTxt=(r)=>"le "+fD(r.ddfptSentAt)+" à "+hm(r.ddfptSentAt).replace(":","h")+(r.ddfptSentBy?" par "+r.ddfptSentBy:"");
 const listeAdresses=(s)=>String(s||"").split(/[,;]/).map(a=>a.trim()).filter(Boolean);
+// Destinataires tels que le script Google les confirme (champ `to` de sa réponse).
+const confirmes=(res)=>listeAdresses(res&&res.to);
+const destTxt=(res,defaut)=>{ const l=confirmes(res); return (l.length?l:defaut).join(", "); };
 
 // Adresse du DDFPT, formule d'appel, copies : champs communs à la fenêtre
 // d'envoi et à l'onglet d'administration.
@@ -2676,6 +2679,24 @@ function ReglagesDdfpt({ user, notify }) {
     return ()=>{ vivant=false; };
   },[]); // eslint-disable-line react-hooks/exhaustive-deps
   const modifie=reg&&(to.trim()!==(reg.ddfpt_email||"")||cc.trim()!==(reg.ddfpt_copie||"")||nom.trim()!==(reg.ddfpt_nom||""));
+  // Essai : un court message aux seules adresses en copie, pour vérifier qu'il arrive.
+  const [essai,sessai]=useState(false);
+  const envoyerEssai=async()=>{
+    const l=listeAdresses(cc);
+    if(!l.length){notify("Aucune adresse en copie","error");return;}
+    const mauvaise=l.find(a=>!isMail(a));
+    if(mauvaise){notify("Adresse en copie invalide : "+mauvaise,"error");return;}
+    sessai(true);
+    try{
+      const maintenant=new Date().toLocaleString("fr-FR");
+      const res=await sendDocsByMail({ to:l[0], cc:l.slice(1).join(","), subject:"Essai – copie des demandes d'entrée à l'Atelier I",
+        body:"Bonjour,\n\nCeci est un message d'essai envoyé depuis le DMS de l'atelier le "+maintenant+" par "+user.name+
+          ".\nS'il vous parvient, les copies des demandes d'entrée au DDFPT vous parviennent aussi.\n\nAtelier BTS Maintenance des Véhicules – Lycée Joseph Gallieni",
+        docs:[{ html:"<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body style=\"font-family:Arial,sans-serif;padding:20mm\"><h1 style=\"font-size:16px\">Essai d'envoi – DMS Atelier</h1><p>Envoyé le "+esc(maintenant)+" par "+esc(user.name)+".</p></body></html>", name:"Essai_envoi_DMS" }] });
+      notify("Essai envoyé — destinataires confirmés par Google : "+destTxt(res,l)+". Vérifiez aussi le courrier indésirable.");
+    }catch(e){ notify("Essai impossible : "+(e.message||e),"error"); }
+    finally{ sessai(false); }
+  };
   const enregistrer=async()=>{
     if(!isMail(to)){notify("Adresse du DDFPT invalide","error");return;}
     const mauvaise=listeAdresses(cc).find(a=>!isMail(a));
@@ -2694,9 +2715,14 @@ function ReglagesDdfpt({ user, notify }) {
         Chaque demande part aussi aux adresses en copie.</p>
       {!reg?<p style={{color:C.mut,fontSize:13}}>Chargement…</p>:(<>
         <ChampsDdfpt to={to} sto={sto} nom={nom} snom={snom} cc={cc} scc={scc}/>
-        <div style={{display:"flex",justifyContent:"flex-end",gap:10,marginTop:14}}>
+        <div style={{display:"flex",justifyContent:"flex-end",gap:10,marginTop:14,flexWrap:"wrap"}}>
+          <Btn ghost onClick={envoyerEssai} disabled={essai||!cc.trim()}>{essai?"Envoi…":"✉️ Envoyer un essai aux adresses en copie"}</Btn>
           <Btn onClick={enregistrer} disabled={busy||!modifie}>{busy?"Enregistrement…":modifie?"💾 Enregistrer":"✓ Enregistré"}</Btn>
         </div>
+        <p style={{fontSize:12,color:C.mut,margin:"10px 0 0"}}>
+          Les courriels partent du compte Google qui héberge le script d'envoi. Si une copie n'arrive pas, regardez le courrier
+          indésirable ; une adresse en copie identique à ce compte peut aussi être traitée par la messagerie comme un message
+          envoyé à soi-même.</p>
       </>)}
     </Crd>
   );
@@ -2732,10 +2758,10 @@ function DdfptModal({ r, user, auto, onSent, onClose, notify }) {
     if(mauvaise){notify("Adresse en copie invalide : "+mauvaise,"error");return;}
     sbusy(true);
     try{
-      await sendDocsByMail({ to:to.trim(), cc:copies.join(","), from:copies[0]||"", subject, body,
+      const res=await sendDocsByMail({ to:to.trim(), cc:copies.join(","), from:copies[0]||"", subject, body,
         docs:[{ html:ddfptHTML(r,signataire), name:"Demande_entree_Atelier_I_"+(plateKey(r.plate)||"vehicule")+"_"+r.day }] });
       await onSent(r);
-      notify("Demande envoyée au DDFPT"+(copies.length?" (copie : "+copies.join(", ")+")":""));
+      notify("Demande envoyée — destinataires confirmés par Google : "+destTxt(res,[to.trim(),...copies]));
       onClose();
     }catch(e){ console.error("[DMS] envoi DDFPT",e); notify("Envoi impossible : "+(e.message||e),"error"); }
     finally{ sbusy(false); }

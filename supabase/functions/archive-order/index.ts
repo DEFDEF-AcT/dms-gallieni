@@ -1,6 +1,7 @@
 // Edge Function : passerelle vers le script Google (Apps Script).
 //   action "archive" (défaut) : archive un document en PDF sur le Drive.        (staff)
 //   action "mail"             : envoie un ou plusieurs documents en PDF.         (staff)
+//                               `cc` (facultatif) : adresses en copie.
 //   action "photo"            : dépose une photo d'état d'entrée dans
 //                               <client>/<véhicule>/<date>/.          (tout utilisateur connecté :
 //                               un élève réceptionne aussi un véhicule)
@@ -61,14 +62,24 @@ Deno.serve(async (req) => {
     } else if (action === "mail") {
       const to = String(body.to ?? "").trim();
       const docs = Array.isArray(body.docs) ? body.docs : [];
-      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) return json({ ok: false, error: "Adresse électronique invalide" });
+      const estAdresse = (a: string) => /^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$/.test(a);
+      if (!estAdresse(to)) return json({ ok: false, error: "Adresse électronique invalide" });
+      // Copies : tableau ou liste séparée par des virgules / points-virgules.
+      const cc = (Array.isArray(body.cc) ? body.cc : String(body.cc ?? "").split(/[,;]/))
+        .map((a: unknown) => String(a ?? "").trim()).filter(Boolean)
+        .filter((a: string, i: number, l: string[]) => a.toLowerCase() !== to.toLowerCase() && l.indexOf(a) === i);
+      if (cc.length > 5) return json({ ok: false, error: "5 adresses en copie au maximum" });
+      const ccInvalide = cc.find((a: string) => !estAdresse(a));
+      if (ccInvalide) return json({ ok: false, error: "Adresse en copie invalide : " + ccInvalide });
       if (docs.length === 0) return json({ ok: false, error: "Aucun document à envoyer" });
       if (docs.length > 6) return json({ ok: false, error: "6 documents au maximum par envoi" });
       for (const d of docs) {
         if (!d || typeof d.html !== "string" || !d.html) return json({ ok: false, error: "Document vide" });
       }
       payload = {
-        secret: scriptSecret, action: "mail", to,
+        // Le script Google n'a pas de champ « copie » : les copies rejoignent les
+        // destinataires (MailApp accepte une liste séparée par des virgules).
+        secret: scriptSecret, action: "mail", to: [to, ...cc].join(","),
         subject: String(body.subject ?? "").slice(0, 200) || "Lycée Gallieni – Atelier BTS MV",
         body: String(body.body ?? "").slice(0, 5000),
         from: prof.role === "admin" || prof.role === "enseignant" ? String(body.from ?? "") : "",

@@ -322,13 +322,18 @@ export function rowToRdv(r) {
     clientName: r.client_name || "", clientPhone: r.client_phone || "", clientEmail: r.client_email || "",
     plate: r.plate || "", brand: r.brand || "", model: r.model || "", reason: r.reason || "", note: r.note || "",
     status: r.status || "prevu", orderId: r.order_id || null, createdBy: r.created_by || "", createdAt: r.created_at,
+    // Demande d'entrée envoyée au DDFPT : quand, par qui, pour quel jour / quelle heure.
+    ddfptSentAt: r.ddfpt_sent_at || "", ddfptSentBy: r.ddfpt_sent_by || "",
+    ddfptDay: r.ddfpt_day || "", ddfptTime: r.ddfpt_time || "",
   };
 }
 function rdvToRow(x) {
   const row = {};
-  for (const k of ["time", "clientName", "clientPhone", "clientEmail", "plate", "brand", "model", "reason", "note", "status", "createdBy"])
+  for (const k of ["time", "clientName", "clientPhone", "clientEmail", "plate", "brand", "model", "reason", "note", "status", "createdBy", "ddfptSentBy", "ddfptTime"])
     if (k in x) row[camelToSnake(k)] = String(x[k] ?? "").trim();
   if ("day" in x) row.day = x.day || null;              // null : client en liste d'attente
+  if ("ddfptSentAt" in x) row.ddfpt_sent_at = x.ddfptSentAt || null;
+  if ("ddfptDay" in x) row.ddfpt_day = x.ddfptDay || null;
   if ("clientId" in x) row.client_id = x.clientId || null;
   if ("orderId" in x) row.order_id = x.orderId || null;
   return row;
@@ -505,15 +510,29 @@ export async function uploadPhoto({ path, folderId, name, dataUrl }) {
 
 // ── Envoi par courriel des documents en PDF (même passerelle Apps Script) ────
 // docs : [{ html, name }] — chaque entrée devient une pièce jointe PDF.
-export async function sendDocsByMail({ to, subject, body, docs }) {
+// `cc` : adresses en copie (liste séparée par des virgules) ; `from` : adresse de réponse.
+export async function sendDocsByMail({ to, cc, from, subject, body, docs }) {
   const { data, error } = await supabase.functions.invoke("archive-order", {
-    body: { action: "mail", to, subject, body, docs },
+    body: { action: "mail", to, cc: cc || "", from: from || "", subject, body, docs },
   });
   if (error) throw error;
   if (!data?.ok) throw new Error(data?.error || "Envoi impossible");
   // Le script Google doit confirmer l'envoi : sans ce marqueur, il n'est pas à jour.
   if (!data.mailed) throw new Error("Le script Google n'est pas à jour : le courriel n'a pas été envoyé. Voir docs/apps-script.gs.");
   return data;
+}
+
+// ── Réglages de l'application (adresses du DDFPT…) ──────────────────────────
+// Lecture : enseignants et administrateurs ; écriture : administrateurs (RLS).
+export async function listSettings() {
+  const { data, error } = await supabase.from("app_settings").select("key, value");
+  if (error) throw error;
+  return Object.fromEntries(data.map((r) => [r.key, r.value || ""]));
+}
+export async function saveSettings(values, by) {
+  const rows = Object.entries(values).map(([key, value]) => ({ key, value: String(value ?? "").trim(), updated_by: by || "" }));
+  const { error } = await supabase.from("app_settings").upsert(rows);
+  if (error) throw error;
 }
 
 // ── Archivage d'un OR en PDF sur Google Drive (via Edge Function passerelle) ──

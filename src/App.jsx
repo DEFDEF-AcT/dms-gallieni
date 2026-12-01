@@ -11,7 +11,7 @@ import {
   listVehicleHistory, insertVehicleHistory, updateVehicleHistory, deleteVehicleHistory,
   listReminders, insertReminder, updateReminder, deleteReminder,
   listAppointments, insertAppointment, updateAppointment, deleteAppointment, listClosures, closeDay, reopenDay,
-  sendDocsByMail,
+  sendDocsByMail, listSettings, saveSettings,
   listClients, insertClient, updateClient, deleteClient, rememberClient,
   listClientVehicles, deleteClientVehicle, rememberVehicle,
   listOrderPhotos, listPhotoIndex, insertOrderPhoto, updateOrderPhoto, deleteOrderPhoto, uploadPhoto,
@@ -2604,6 +2604,133 @@ function RdvModal({ init, attente, clients, cVehicles, rdvs, presents, fermes, p
 
 // Fiche d'un rendez-vous : toutes les informations et toutes les actions,
 // au lieu d'une rangée de petits boutons sur chaque carte.
+// ── Envoi DDFPT : demande d'autorisation d'entrée à l'Atelier I ─────────────
+// Courriel au DDFPT, copie aux adresses réglées, signé par l'enseignant qui a
+// pris le rendez-vous. Adresses et nom du destinataire sont des réglages en
+// base (app_settings) : le code de l'application est publié, pas eux.
+// « 08:30 » → « 8h30 »
+const heureTxt=(t)=>String(t||"").replace(/^0(\d)/,"$1").replace(":","h");
+const quandRdv=(r)=>jourTxt(r.day,true)+(r.time?" à "+heureTxt(r.time):"");
+const vehiculeRdv=(r)=>[[r.brand,r.model].filter(Boolean).join(" "),plateFmt(r.plate)].filter(Boolean).join(" – ");
+function messageDdfpt(r,nom,signataire,nouvelleDate){
+  const lignes=[
+    "Rendez-vous : "+quandRdv(r),
+    "Client : "+r.clientName,
+    vehiculeRdv(r)&&"Véhicule : "+vehiculeRdv(r),
+    r.reason&&"Travaux prévus : "+r.reason.replace(/\s*\n\s*/g," "),
+  ].filter(Boolean);
+  return {
+    subject:(nouvelleDate?"Nouvelle date – ":"")+"Autorisation d'entrée d'un véhicule – Atelier I – "+jourTxt(r.day,true),
+    body:"Bonjour"+(nom?" "+nom:"")+",\n\n"+
+      "Est-il possible d'autoriser l'entrée du véhicule suivant à l'Atelier I ?\n\n"+
+      lignes.map(l=>"- "+l).join("\n")+"\n\n"+
+      "Bien cordialement,\n\n"+signataire+"\nAtelier BTS Maintenance des Véhicules – Lycée Joseph Gallieni",
+  };
+}
+// Pièce jointe : le script d'envoi joint toujours un PDF ; celui-ci récapitule la demande.
+function ddfptHTML(r,signataire){
+  const ligne=(l,v)=>v?`<tr><th>${l}</th><td>${esc(v)}</td></tr>`:"";
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Demande d'entrée – Atelier I</title>
+<style>*{box-sizing:border-box;margin:0;padding:0;}body{font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#111;background:#fff;}
+.page{padding:14mm 16mm;max-width:210mm;margin:0 auto;}.hdr{border-bottom:3px solid #1d4ed8;padding-bottom:10px;margin-bottom:18px;}
+.bn{font-size:20px;font-weight:bold;color:#1d4ed8;}.bs{font-size:12px;color:#444;}h1{font-size:16px;margin:0 0 14px;}
+table{width:100%;border-collapse:collapse;}th{text-align:left;width:32%;color:#555;font-weight:normal;padding:8px 10px;border-bottom:1px solid #ddd;vertical-align:top;}
+td{padding:8px 10px;border-bottom:1px solid #ddd;font-weight:bold;white-space:pre-wrap;}.sig{margin-top:22px;}
+.foot{margin-top:28px;font-size:9.5px;color:#888;border-top:1px solid #ddd;padding-top:6px;}</style></head><body><div class="page">
+<div class="hdr"><div class="bn">Lycée Joseph Gallieni</div><div class="bs">Atelier BTS Maintenance des Véhicules</div></div>
+<h1>Demande d'autorisation d'entrée d'un véhicule – Atelier I</h1>
+<table>${ligne("Rendez-vous",quandRdv(r))}${ligne("Client",r.clientName)}${ligne("Véhicule",[r.brand,r.model].filter(Boolean).join(" "))}${ligne("Immatriculation",plateFmt(r.plate))}${ligne("Travaux prévus",r.reason)}</table>
+<div class="sig">Demande établie par <b>${esc(signataire)}</b> le ${new Date().toLocaleDateString("fr-FR")}.</div>
+<div class="foot">Lycée Gallieni – BTS Maintenance des Véhicules &nbsp;|&nbsp; Demande d'entrée à l'Atelier I</div>
+</div></body></html>`;
+}
+// État de la demande : à faire, envoyée, ou à renvoyer (jour / heure changés depuis).
+const etatDdfpt=(r)=>!r.ddfptSentAt?"a_faire":(r.ddfptDay!==r.day||(r.ddfptTime||"")!==(r.time||""))?"modifie":"envoye";
+const envoiDdfptTxt=(r)=>"le "+fD(r.ddfptSentAt)+" à "+hm(r.ddfptSentAt).replace(":","h")+(r.ddfptSentBy?" par "+r.ddfptSentBy:"");
+const listeAdresses=(s)=>String(s||"").split(/[,;]/).map(a=>a.trim()).filter(Boolean);
+
+function DdfptModal({ r, user, auto, onSent, onClose, notify }) {
+  const isAdmin=user.role==="admin";
+  const signataire=r.createdBy||user.name;           // l'enseignant qui a pris le rendez-vous
+  const etat=etatDdfpt(r);
+  const [reg,sreg]=useState(null);                   // réglages enregistrés
+  const [to,sto]=useState(""), [cc,scc]=useState(""), [nom,snom]=useState("");
+  const [subject,ssub]=useState(""), [body,sbody]=useState("");
+  const [reglages,sreglages]=useState(false);
+  const [busy,sbusy]=useState(false);
+  useEffect(()=>{
+    let vivant=true;
+    const remplir=(s)=>{ if(!vivant)return; sreg(s); sto(s.ddfpt_email||""); scc(s.ddfpt_copie||""); snom(s.ddfpt_nom||"");
+      const m=messageDdfpt(r,s.ddfpt_nom||"",signataire,etat==="modifie"); ssub(m.subject); sbody(m.body); };
+    listSettings().then(remplir).catch(e=>{ console.warn("[DMS] réglages DDFPT",e?.message||e); remplir({}); });
+    return ()=>{ vivant=false; };
+  },[]); // eslint-disable-line react-hooks/exhaustive-deps -- le message est composé une fois, puis modifiable
+  const copies=listeAdresses(cc);
+  const modifie=reg&&(to.trim()!==(reg.ddfpt_email||"")||cc.trim()!==(reg.ddfpt_copie||"")||nom.trim()!==(reg.ddfpt_nom||""));
+  const memoriser=async()=>{
+    try{ await saveSettings({ddfpt_email:to,ddfpt_copie:cc,ddfpt_nom:nom},user.name);
+      sreg({ddfpt_email:to.trim(),ddfpt_copie:cc.trim(),ddfpt_nom:nom.trim()}); notify("Réglages DDFPT enregistrés"); }
+    catch(e){ notify("Erreur : "+(e.message||e),"error"); }
+  };
+  // Nouveau nom du destinataire : la formule d'appel suit.
+  const changerNom=(v)=>{ snom(v); sbody(b=>b.replace(/^Bonjour[^\n]*,/,"Bonjour"+(v.trim()?" "+v.trim():"")+",")); };
+  const envoyer=async()=>{
+    if(!isMail(to)){notify("Adresse du DDFPT invalide"+(isAdmin?"":" — à régler par un administrateur"),"error");return;}
+    const mauvaise=copies.find(a=>!isMail(a));
+    if(mauvaise){notify("Adresse en copie invalide : "+mauvaise,"error");return;}
+    sbusy(true);
+    try{
+      await sendDocsByMail({ to:to.trim(), cc:copies.join(","), from:copies[0]||"", subject, body,
+        docs:[{ html:ddfptHTML(r,signataire), name:"Demande_entree_Atelier_I_"+(plateKey(r.plate)||"vehicule")+"_"+r.day }] });
+      await onSent(r);
+      notify("Demande envoyée au DDFPT"+(copies.length?" (copie : "+copies.join(", ")+")":""));
+      onClose();
+    }catch(e){ console.error("[DMS] envoi DDFPT",e); notify("Envoi impossible : "+(e.message||e),"error"); }
+    finally{ sbusy(false); }
+  };
+  const champ=(label,val)=>(
+    <div style={{display:"flex",gap:10,fontSize:13,padding:"6px 0",borderBottom:"1px solid #eef2f7"}}>
+      <span style={{color:C.mut,width:92,flexShrink:0}}>{label}</span><span style={{color:C.txt,overflowWrap:"anywhere"}}>{val||<i style={{color:"#b91c1c"}}>non réglé</i>}</span>
+    </div>);
+  return (
+    <Fond>
+      <h3 style={{color:C.txt,fontSize:18,fontWeight:700,marginBottom:4}}>✉️ Envoi DDFPT</h3>
+      <p style={{color:C.sub,fontSize:13,marginBottom:12}}>Demande d'autorisation d'entrée à l'Atelier I — {r.clientName}, {quandRdv(r)}.</p>
+      {etat==="modifie"&&<div style={{padding:"9px 12px",borderRadius:9,background:"#fff7ed",border:"1px solid #fdba74",color:"#9a3412",fontSize:13,marginBottom:12}}>
+        ⚠️ Le rendez-vous a changé depuis la demande envoyée {envoiDdfptTxt(r)} (pour le {jourTxt(r.ddfptDay)}{r.ddfptTime?" à "+heureTxt(r.ddfptTime):""}) : ce message annonce la nouvelle date.</div>}
+      {etat==="envoye"&&<div style={{padding:"9px 12px",borderRadius:9,background:"#f0fdf4",border:"1px solid #86efac",color:"#166534",fontSize:13,marginBottom:12}}>
+        ✓ Une demande a déjà été envoyée {envoiDdfptTxt(r)}.</div>}
+      {!reg?<p style={{color:C.mut,fontSize:13}}>Préparation du message…</p>:(<>
+        <div style={{marginBottom:12}}>
+          {champ("À",to)}
+          {champ("Copie",copies.join(", ")||"—")}
+          {champ("Pièce jointe","📎 Demande d'entrée (PDF récapitulatif)")}
+        </div>
+        {isAdmin&&(
+          <div style={{marginBottom:12}}>
+            <button onClick={()=>sreglages(v=>!v)} style={{background:"none",border:"none",padding:0,cursor:"pointer",fontSize:12,color:C.sub,fontWeight:600,fontFamily:"inherit"}}>
+              {reglages?"▾":"▸"} ⚙️ Adresses et destinataire (administrateur)</button>
+            {reglages&&(
+              <div style={{display:"grid",gap:10,marginTop:8,padding:12,borderRadius:10,background:"#f8fafc",border:"1px solid "+C.bdr}}>
+                <Inp label="Adresse du DDFPT" value={to} onChange={sto} placeholder="prenom.nom@ac-toulouse.fr"/>
+                <Inp label="Nom dans la formule d'appel" value={nom} onChange={changerNom} placeholder="Monsieur Dupont"/>
+                <Inp label="Copie à (adresses séparées par des virgules)" value={cc} onChange={scc} placeholder="vous@ac-toulouse.fr"/>
+                {modifie&&<div><Btn sm onClick={memoriser}>💾 Enregistrer pour les prochains envois</Btn></div>}
+              </div>
+            )}
+          </div>
+        )}
+        <div style={{marginBottom:10}}><Inp label="Objet" value={subject} onChange={ssub}/></div>
+        <div style={{marginBottom:16}}><TA label="Message" value={body} onChange={sbody} rows={13}/></div>
+        <div style={{display:"flex",justifyContent:"flex-end",gap:10,flexWrap:"wrap"}}>
+          <Btn ghost onClick={onClose}>{auto?"Plus tard":"Annuler"}</Btn>
+          <Btn onClick={envoyer} disabled={busy||!to}>{busy?"Envoi…":etat==="a_faire"?"✉️ Envoyer au DDFPT":"✉️ Renvoyer au DDFPT"}</Btn>
+        </div>
+      </>)}
+    </Fond>
+  );
+}
+
 function RdvFiche({ r, order, isStaff, actions, onClose }) {
   const st=RDV_STATUT[r.status]||RDV_STATUT.prevu;
   const ligne=(ico,label,val)=>val?(
@@ -2626,6 +2753,10 @@ function RdvFiche({ r, order, isStaff, actions, onClose }) {
       {ligne("✉️","Courriel",r.clientEmail)}
       {order&&ligne("🔧","Ordre",order.orderNum)}
       {ligne("👤","Pris par",r.createdBy)}
+      {isStaff&&(r.status==="prevu"||r.ddfptSentAt)&&r.status!=="attente"&&ligne("✉️","DDFPT",(()=>{ const e=etatDdfpt(r);
+        return e==="envoye"?<span style={{color:"#15803d"}}>Demande envoyée {envoiDdfptTxt(r)}</span>
+          :e==="modifie"?<span style={{color:"#c2410c",fontWeight:600}}>À renvoyer : rendez-vous modifié depuis la demande du {fD(r.ddfptSentAt)}</span>
+          :<span style={{color:C.mut}}>Pas encore prévenu</span>; })())}
       {actions.length>0&&<div style={{display:"flex",gap:8,flexWrap:"wrap",marginTop:16}}>{actions}</div>}
       <div style={{display:"flex",justifyContent:"flex-end",marginTop:14}}><Btn ghost onClick={onClose}>Fermer</Btn></div>
     </Fond>
@@ -2661,6 +2792,7 @@ function PlanningView({ rdvs, fermetures, orders, clients, cVehicles, reloadClie
   const [sel,ssel]=useState(null);                    // { id, mode: "drag" | "tap" }
   const [survol,ssurvol]=useState(null);              // jour survolé, ou "attente"
   const [deplacement,sdeplacement]=useState(null);    // { r, day, c } : jour complet, à confirmer
+  const [ddfpt,sddfpt]=useState(null);                // { r, auto } : demande d'entrée au DDFPT
   const err=(e)=>{ console.error(e); notify("Erreur : "+(e.message||e),"error"); };
   const ouvrirOr=(o)=>{ selOrd(o.id); nav("order-detail"); };
   const selR=sel?rdvs.find(x=>x.id===sel.id):null;
@@ -2680,15 +2812,23 @@ function PlanningView({ rdvs, fermetures, orders, clients, cVehicles, reloadClie
       if(clientId&&plateKey(data.plate)&&(!prop||prop.clientId===clientId)){
         await rememberVehicle({clientId,plate:data.plate,brand:data.brand,model:data.model},cVehicles); reloadCVehicles(); }
       const m=modal.init, att=data.status==="attente";
-      if(m?.id){ await ops.editRdv(m.id,{...data,clientId});
-        notify(att?(m.status==="attente"?"Liste d'attente mise à jour":data.clientName+" mis en liste d'attente"):m.status==="attente"?data.clientName+" planifié le "+jourTxt(data.day):"Rendez-vous modifié"); }
-      else { await ops.addRdv({...data,clientId,createdBy:user.name});
-        notify(att?data.clientName+" ajouté à la liste d'attente":"Rendez-vous réservé : "+jourTxt(data.day)+(data.time?" à "+data.time.replace(":","h"):"")); }
+      // Après une réservation (ou un changement de date déjà annoncé), la demande
+      // d'entrée au DDFPT est proposée aussitôt.
+      let apres=null;
+      if(m?.id){ const maj=await ops.editRdv(m.id,{...data,clientId});
+        notify(att?(m.status==="attente"?"Liste d'attente mise à jour":data.clientName+" mis en liste d'attente"):m.status==="attente"?data.clientName+" planifié le "+jourTxt(data.day):"Rendez-vous modifié");
+        if(!att&&maj&&((m.status==="attente"&&!maj.ddfptSentAt)||etatDdfpt(maj)==="modifie")) apres={r:maj,auto:true}; }
+      else { const cree=await ops.addRdv({...data,clientId,createdBy:user.name});
+        notify(att?data.clientName+" ajouté à la liste d'attente":"Rendez-vous réservé : "+jourTxt(data.day)+(data.time?" à "+data.time.replace(":","h"):""));
+        if(!att&&cree) apres={r:cree,auto:true}; }
       if(!att&&data.day) allerSemaine(lundiDe(data.day));
       smodal(null);
+      if(apres) sddfpt(apres);
     }catch(e){ err(e); }
   };
   const statut=async(r,status,msg)=>{ try{ await ops.editRdv(r.id,{status}); notify(msg); }catch(e){ err(e); } };
+  // Demande envoyée : on note quand, par qui, et pour quel jour / quelle heure.
+  const ddfptEnvoye=(r)=>ops.editRdv(r.id,{ddfptSentAt:new Date().toISOString(),ddfptSentBy:user.name,ddfptDay:r.day,ddfptTime:r.time||""});
   const annuler=(r)=>{ if(window.confirm("Annuler le rendez-vous de "+r.clientName+" ("+jourTxt(r.day)+") ?\nPensez à prévenir le client.")) statut(r,"annule","Rendez-vous annulé"); };
   const retablir=(r)=>{
     const c=charge(r.day,r.id);
@@ -2719,7 +2859,8 @@ function PlanningView({ rdvs, fermetures, orders, clients, cVehicles, reloadClie
     const c=charge(day,r.id);
     if(!force&&c.n>=ATELIER_MAX){ sdeplacement({r,day,c}); return; }
     try{ await ops.editRdv(r.id,{day,status:"prevu"}); sdeplacement(null); allerSemaine(lundiDe(day));
-      notify(r.status==="attente"?r.clientName+" planifié le "+jourTxt(day):"Rendez-vous de "+r.clientName+" déplacé au "+jourTxt(day)); }
+      notify((r.status==="attente"?r.clientName+" planifié le "+jourTxt(day):"Rendez-vous de "+r.clientName+" déplacé au "+jourTxt(day))+
+        (r.ddfptSentAt?" — demande DDFPT à renvoyer":"")); }
     catch(e){ err(e); }
   };
   const versAttente=async(r)=>{
@@ -2752,6 +2893,8 @@ function PlanningView({ rdvs, fermetures, orders, clients, cVehicles, reloadClie
     if(!isStaff) return ouvrir;
     if(r.status==="prevu") return [
       <Btn key="acc" onClick={puis(()=>accueillir(r))}>🔧 Accueillir : créer l'OR</Btn>,
+      <Btn key="ddfpt" ghost onClick={puis(()=>sddfpt({r}))} style={etatDdfpt(r)==="modifie"?{color:"#c2410c",borderColor:"#fdba74"}:undefined}>
+        {etatDdfpt(r)==="a_faire"?"✉️ Envoi DDFPT":"✉️ Renvoyer au DDFPT"}</Btn>,
       <Btn key="dep" ghost onClick={puis(()=>ssel({id:r.id,mode:"tap"}))}>↔ Déplacer</Btn>,
       <Btn key="mod" ghost onClick={puis(()=>smodal({init:r}))}>✏️ Modifier</Btn>,
       <Btn key="att" ghost onClick={puis(()=>versAttente(r))}>⏳ Mettre en attente</Btn>,
@@ -2785,6 +2928,10 @@ function PlanningView({ rdvs, fermetures, orders, clients, cVehicles, reloadClie
         <div title={r.clientName} style={{fontSize:14,fontWeight:700,color:C.txt,marginTop:2,...uneLigne}}>{r.clientName}</div>
         {vehicule&&<div title={vehicule} style={{fontSize:12,color:C.sub,...uneLigne}}>{vehicule}</div>}
         {r.reason&&<div title={r.reason} style={{fontSize:12,color:C.mut,...uneLigne}}>{r.reason}</div>}
+        {isStaff&&r.status==="prevu"&&r.day>=ref&&(()=>{ const e=etatDdfpt(r); return (
+          <div title={e==="envoye"?"Demande d'entrée envoyée au DDFPT "+envoiDdfptTxt(r):e==="modifie"?"Rendez-vous modifié depuis la demande au DDFPT : à renvoyer":"Demande d'entrée pas encore envoyée au DDFPT"}
+            style={{fontSize:11,fontWeight:600,marginTop:3,color:e==="envoye"?"#15803d":e==="modifie"?"#c2410c":"#94a3b8",...uneLigne}}>
+            ✉️ DDFPT {e==="envoye"?"prévenu":e==="modifie"?"à renvoyer":"à prévenir"}</div>); })()}
         {o&&<div style={{fontSize:12,color:"#15803d",fontWeight:600,marginTop:3}}>🔧 {o.orderNum}</div>}
         {isStaff&&r.status==="prevu"&&r.day<=ref&&!sel&&(
           <Btn sm full onClick={e=>{ e.stopPropagation(); accueillir(r); }} style={{marginTop:8}}>🔧 Accueillir</Btn>)}
@@ -2977,6 +3124,7 @@ function PlanningView({ rdvs, fermetures, orders, clients, cVehicles, reloadClie
       </div>
       {modal&&<RdvModal init={modal.init} attente={modal.attente} clients={clients} cVehicles={cVehicles} rdvs={rdvs} presents={presents} fermes={fermes} prochain={prochain}
         onSave={sauver} onDelete={modal.init?.id?()=>supprimer(modal.init):null} onClose={()=>smodal(null)}/>}
+      {ddfpt&&isStaff&&<DdfptModal r={rdvs.find(x=>x.id===ddfpt.r.id)||ddfpt.r} user={user} auto={ddfpt.auto} onSent={ddfptEnvoye} onClose={()=>sddfpt(null)} notify={notify}/>}
       {rFiche&&<RdvFiche r={rFiche} order={rFiche.orderId&&orders.find(x=>x.id===rFiche.orderId)} isStaff={isStaff} actions={actionsFiche(rFiche)} onClose={()=>sfiche(null)}/>}
       {deplacement&&(
         <Fond>

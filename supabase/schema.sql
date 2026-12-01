@@ -541,6 +541,12 @@ create table if not exists appointments (
   created_by   text default '',
   created_at   timestamptz default now(),
   updated_at   timestamptz default now(),
+  -- Demande d'entrée envoyée au DDFPT : quand, par qui, pour quel jour / quelle heure
+  -- (un rendez-vous déplacé depuis l'envoi est signalé « à renvoyer »).
+  ddfpt_sent_at timestamptz,
+  ddfpt_sent_by text default '',
+  ddfpt_day     date,
+  ddfpt_time    text default '',
   constraint appointments_jour_check check (status = 'attente' or day is not null)
 );
 create index if not exists appointments_day_idx on appointments (day);
@@ -575,6 +581,33 @@ create policy ins_closures  on workshop_closures for insert with check (is_staff
 create policy upd_closures  on workshop_closures for update using (is_staff());
 create policy del_closures  on workshop_closures for delete using (is_staff());
 alter publication supabase_realtime add table workshop_closures;
+
+-- ============================================================================
+-- RÉGLAGES DE L'APPLICATION (clé / valeur), hors du code qui est publié :
+--   ddfpt_email  adresse du DDFPT (demandes d'entrée à l'Atelier I)
+--   ddfpt_nom    nom dans la formule d'appel (« Monsieur … »)
+--   ddfpt_copie  adresses en copie de chaque demande, séparées par des virgules
+-- Les valeurs se règlent dans l'application (Planning → Envoi DDFPT, administrateur).
+-- Lecture : enseignants et administrateurs ; écriture : administrateurs.
+-- ============================================================================
+create table if not exists app_settings (
+  key        text primary key,
+  value      text not null default '',
+  updated_by text default '',
+  updated_at timestamptz default now()
+);
+drop trigger if exists trg_app_settings_touch on app_settings;
+create trigger trg_app_settings_touch before update on app_settings
+  for each row execute function touch_updated_at();
+alter table app_settings enable row level security;
+drop policy if exists read_settings on app_settings;
+drop policy if exists ins_settings  on app_settings;
+drop policy if exists upd_settings  on app_settings;
+drop policy if exists del_settings  on app_settings;
+create policy read_settings on app_settings for select using (is_staff());
+create policy ins_settings  on app_settings for insert with check (is_admin());
+create policy upd_settings  on app_settings for update using (is_admin());
+create policy del_settings  on app_settings for delete using (is_admin());
 
 -- ============================================================================
 -- PHOTOS D'ÉTAT D'ENTRÉE — voir supabase/order-photos.sql (table order_photos).

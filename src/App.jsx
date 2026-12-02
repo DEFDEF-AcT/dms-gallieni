@@ -10,7 +10,7 @@ import {
   listTariffs, insertTariff, updateTariff, deleteTariff,
   listVehicleHistory, insertVehicleHistory, updateVehicleHistory, deleteVehicleHistory,
   listReminders, insertReminder, updateReminder, deleteReminder,
-  listAppointments, insertAppointment, updateAppointment, deleteAppointment, listClosures, closeDay, reopenDay,
+  listAppointments, insertAppointment, updateAppointment, deleteAppointment, listClosures, closeDay, reopenDay, accueillirRdv,
   sendDocsByMail, listSettings, saveSettings,
   listClients, insertClient, updateClient, deleteClient, rememberClient,
   listClientVehicles, deleteClientVehicle, rememberVehicle,
@@ -1147,7 +1147,7 @@ function Sidebar({ user, page, nav, logout, alertes }) {
   );
 }
 
-function Dashboard({ orders, nav, selOrd, photoIdx, echeances, ouvrirClient, rdvs, fermetures }) {
+function Dashboard({ orders, nav, selOrd, photoIdx, echeances, ouvrirClient, rdvs, fermetures, accueillir }) {
   const ref = aujourdhui(), fermes = new Map((fermetures || []).map(x => [x.day, x.reason]));
   const presents = vehiculesPresents(orders), prochain = premierJourOuvert(ref, fermes);
   const prochainsJours = joursAtelier(ref, 4).slice(0, 2);
@@ -1169,6 +1169,33 @@ function Dashboard({ orders, nav, selOrd, photoIdx, echeances, ouvrirClient, rdv
       <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(130px,1fr))", gap:10 }}>
         {stats.map(s => <Crd key={s.l} style={{ textAlign:"center" }}><div style={{ fontSize:34, fontWeight:700, color:s.c }}>{s.v}</div><div style={{ fontSize:12, color:C.sub, marginTop:4 }}>{s.l}</div></Crd>)}
       </div>
+      {(() => {
+        // Rendez-vous d'aujourd'hui : chacun (étudiant compris) peut accueillir le véhicule et créer l'OR.
+        const duJour = (rdvs || []).filter(r => r.day === ref && (r.status === "prevu" || r.status === "arrive"))
+          .sort((a, b) => (a.status === "arrive") - (b.status === "arrive") || String(a.time || "99").localeCompare(String(b.time || "99")));
+        if (!duJour.length) return null;
+        const aAccueillir = duJour.filter(r => r.status === "prevu").length;
+        return (
+          <Crd style={{ borderLeft:"5px solid " + (aAccueillir ? C.acc : "#16a34a") }}>
+            <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", gap:10, flexWrap:"wrap", marginBottom:10 }}>
+              <h3 style={{ color:C.txt, fontSize:16, fontWeight:600, margin:0 }}>🚗 Rendez-vous d'aujourd'hui</h3>
+              <span style={{ fontSize:12, color:C.mut }}>{aAccueillir ? aAccueillir + " véhicule" + (aAccueillir > 1 ? "s" : "") + " à accueillir" : "Tous accueillis"}</span>
+            </div>
+            <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(250px,1fr))", gap:10 }}>
+              {duJour.map(r => { const o = r.orderId && orders.find(x => x.id === r.orderId), vehicule = [plateFmt(r.plate), [r.brand, r.model].filter(Boolean).join(" ")].filter(Boolean).join(" · "); return (
+                <div key={r.id} style={{ padding:"10px 12px", borderRadius:10, border:"1px solid " + (r.status === "arrive" ? "#86efac" : C.bdr), background:r.status === "arrive" ? "#f0fdf4" : "#fff", display:"flex", flexDirection:"column", gap:3 }}>
+                  <span style={{ fontSize:13, fontWeight:700, color:r.status === "arrive" ? "#15803d" : C.acc }}>{r.time ? r.time.replace(":", "h") : "Heure à fixer"}{r.status === "arrive" ? " · ✓ Arrivé" : ""}</span>
+                  <span style={{ fontSize:15, fontWeight:700, color:C.txt }}>{r.clientName}</span>
+                  {vehicule && <span style={{ fontSize:13, color:C.sub }}>{vehicule}</span>}
+                  {r.reason && <span style={{ fontSize:12, color:C.mut }}>📝 {r.reason}</span>}
+                  {r.status === "prevu"
+                    ? <Btn sm onClick={() => accueillir(r)} style={{ marginTop:6 }}>🔧 Accueillir : créer l'OR</Btn>
+                    : o && <Btn sm ghost onClick={() => { selOrd(o.id); nav("order-detail"); }} style={{ marginTop:6 }}>🔧 Ouvrir {o.orderNum}</Btn>}
+                </div>); })}
+            </div>
+          </Crd>
+        );
+      })()}
       <Crd>
         <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", gap:10, flexWrap:"wrap", marginBottom:10 }}>
           <h3 style={{ color:C.txt, fontSize:16, fontWeight:600, margin:0 }}>📅 Planning de l'atelier</h3>
@@ -1460,7 +1487,8 @@ function NewOrderForm({ addOrder, teachers, students, clients, reloadClients, cV
     try {
       const created=await addOrder(o);
       // Le rendez-vous d'origine passe à « arrivé » et pointe vers l'ordre.
-      if(onCreated){ try{ await onCreated(created); }catch(e){ console.warn("[DMS] rendez-vous non mis à jour", e?.message||e); } }
+      if(onCreated){ try{ await onCreated(created); }catch(e){ console.warn("[DMS] rendez-vous non mis à jour", e?.message||e);
+        notify("Ordre créé, mais le rendez-vous n'a pas pu être marqué « arrivé » : "+(e.message||e),"error"); } }
       // La base clients s'enrichit au fil des ordres (staff uniquement : RLS).
       if(f.vtype==="client"&&f.clientName.trim()&&user.role!=="eleve"){
         const fiche=await rememberClient({ name:f.clientName, phone:f.clientPhone, email:f.clientEmail,
@@ -2967,7 +2995,9 @@ function PlanningView({ rdvs, fermetures, orders, clients, cVehicles, reloadClie
   const actionsFiche=(r)=>{
     const o=r.orderId&&orders.find(x=>x.id===r.orderId), puis=(f)=>()=>{ sfiche(null); f(); };
     const ouvrir=o?[<Btn key="or" onClick={puis(()=>ouvrirOr(o))}>🔧 Ouvrir {o.orderNum}</Btn>]:[];
-    if(!isStaff) return ouvrir;
+    // Un étudiant accueille le véhicule le jour du rendez-vous ; le reste est réservé au personnel.
+    if(!isStaff) return r.status==="prevu"&&r.day&&r.day<=ref
+      ?[<Btn key="acc" onClick={puis(()=>accueillir(r))}>🔧 Accueillir : créer l'OR</Btn>,...ouvrir]:ouvrir;
     if(r.status==="prevu") return [
       <Btn key="acc" onClick={puis(()=>accueillir(r))}>🔧 Accueillir : créer l'OR</Btn>,
       <Btn key="ddfpt" ghost onClick={puis(()=>sddfpt({r}))} style={etatDdfpt(r)==="modifie"?{color:"#c2410c",borderColor:"#fdba74"}:undefined}>
@@ -3010,7 +3040,7 @@ function PlanningView({ rdvs, fermetures, orders, clients, cVehicles, reloadClie
             style={{fontSize:11,fontWeight:600,marginTop:3,color:e==="envoye"?"#15803d":e==="modifie"?"#c2410c":"#94a3b8",...uneLigne}}>
             ✉️ DDFPT {e==="envoye"?"prévenu":e==="modifie"?"à renvoyer":"à prévenir"}</div>); })()}
         {o&&<div style={{fontSize:12,color:"#15803d",fontWeight:600,marginTop:3}}>🔧 {o.orderNum}</div>}
-        {isStaff&&r.status==="prevu"&&r.day<=ref&&!sel&&(
+        {r.status==="prevu"&&r.day<=ref&&!sel&&(
           <Btn sm full onClick={e=>{ e.stopPropagation(); accueillir(r); }} style={{marginTop:8}}>🔧 Accueillir</Btn>)}
       </div>
     );
@@ -4707,7 +4737,9 @@ export default function DMSApp() {
   useEffect(()=>{ if(cu) reloadStaff(); },[cu,reloadStaff]);
   const nav=p=>{sp(p);sso(false);if(p==="clients")sfc(null);if(p==="planning")srp(null);if(p==="new-order")sop(null);};
   const prendreRdv=x=>{srp(x);sp("planning");sso(false);};
-  const accueillir=r=>{sop({rdvId:r.id,rdvDay:r.day,rdvTime:r.time,clientName:r.clientName,clientPhone:r.clientPhone,clientEmail:r.clientEmail,
+  const accueillir=r=>{
+    if(r.status!=="prevu"){notify("Ce rendez-vous a déjà été accueilli","error");return;}
+    sop({rdvId:r.id,rdvDay:r.day,rdvTime:r.time,clientName:r.clientName,clientPhone:r.clientPhone,clientEmail:r.clientEmail,
     plate:r.plate,brand:r.brand,model:r.model,reason:r.reason});sp("new-order");sso(false);};
   const ouvrirClient=id=>{sfc(id);sp("clients");sso(false);};
   const logout=async()=>{ await supabase.auth.signOut(); sp("dashboard"); ssi(null); };
@@ -4717,14 +4749,14 @@ export default function DMSApp() {
   const isStaff=cu.role!=="eleve"; const isAdmin=cu.role==="admin";
   const rs=ROLE_STYLE[cu.role]||{bg:"#e2e8f0",cl:C.sub};
   const renderPage=()=>{
-    if(page==="dashboard")    return<Dashboard orders={orders} nav={nav} selOrd={ssi} photoIdx={photoIdx.parOrdre} echeances={isStaff?aRelancer:null} ouvrirClient={ouvrirClient} rdvs={rdvs} fermetures={fermetures}/>;
+    if(page==="dashboard")    return<Dashboard orders={orders} nav={nav} selOrd={ssi} photoIdx={photoIdx.parOrdre} echeances={isStaff?aRelancer:null} ouvrirClient={ouvrirClient} rdvs={rdvs} fermetures={fermetures} accueillir={accueillir}/>;
     if(page==="planning")     return <PlanningView key={rdvPrefill?"rdv-prerempli":"planning"} rdvs={rdvs} fermetures={fermetures} orders={orders} clients={clients} cVehicles={cVehicles} reloadClients={reloadClients} reloadCVehicles={reloadClientVehicles} ops={rdvOps} user={cu} nav={nav} selOrd={ssi} accueillir={accueillir} notify={notify} prefill={rdvPrefill}/>;
     if(page==="clients")      return isStaff?<FichierClient dossiers={dossiers} sel={ficheClient} setSel={sfc} clients={clients} cVehicles={cVehicles} reloadClients={reloadClients} reloadCVehicles={reloadClientVehicles} orders={orders} remOps={remOps} addVh={addVh} editVh={editVh} removeVh={removeVh} user={cu} nav={nav} selOrd={ssi} openDoc={openDoc} notify={notify} rdvs={rdvs} prendreRdv={prendreRdv}/>:null;
     if(page==="orders")       return<OrdersList orders={orders} nav={nav} selOrd={ssi} photoIdx={photoIdx.parOrdre}/>;
     if(page==="vehicles")     return <VehiclesView orders={orders} documents={documents} vehicleHistory={vehicleHistory} clients={clients} cVehicles={cVehicles} user={cu} nav={nav} selOrd={ssi} openDoc={openDoc} addVh={addVh} editVh={editVh} removeVh={removeVh} notify={notify}/>;
     if(page==="new-order")    return <NewOrderForm addOrder={addOrder} teachers={staff} students={students} clients={clients} reloadClients={reloadClients} cVehicles={cVehicles} reloadCVehicles={reloadClientVehicles} photosPret={photoIdx.pret} user={cu} nav={nav} selOrd={ssi} notify={notify}
       presents={vehiculesPresents(orders)} prefill={orderPrefill}
-      onCreated={orderPrefill?.rdvId?(o=>editRdv(orderPrefill.rdvId,{status:"arrive",orderId:o.id})):null}/>;
+      onCreated={orderPrefill?.rdvId?(o=>accueillirRdv(orderPrefill.rdvId,o.id)):null}/>;
     if(page==="order-detail") return selId?<OrderDetail orderId={selId} orders={orders} documents={documents} editOrder={editOrder} removeOrder={removeOrder} isAdmin={isAdmin} user={cu} nav={nav} notify={notify} students={students} photosPret={photoIdx.pret}/>:null;
     if(page==="estimates")    return <DocsList kind="estimate" documents={documents} openDoc={openDoc} newDoc={()=>newDoc("estimate")}/>;
     if(page==="invoices")     return <DocsList kind="invoice" documents={documents} openDoc={openDoc} newDoc={()=>newDoc("invoice")}/>;

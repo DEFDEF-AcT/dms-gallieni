@@ -564,6 +564,24 @@ create policy upd_appointments  on appointments for update using (is_staff());
 create policy del_appointments  on appointments for delete using (is_staff());
 alter publication supabase_realtime add table appointments;
 
+-- Accueil d'un rendez-vous : tout compte connecté (étudiant compris) peut le
+-- marquer « arrivé » en le liant à l'OR qu'il vient de créer — et rien d'autre.
+create or replace function accueillir_rdv(p_rdv uuid, p_order uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+declare st text;
+begin
+  if auth.uid() is null then raise exception 'Non authentifié'; end if;
+  select status into st from public.appointments where id = p_rdv for update;
+  if st is null then raise exception 'Rendez-vous introuvable'; end if;
+  if st <> 'prevu' then raise exception 'Ce rendez-vous a déjà été accueilli ou n''est plus prévu'; end if;
+  if not exists (select 1 from public.orders where id = p_order and created_at > now() - interval '2 hours') then
+    raise exception 'Ordre de réparation introuvable ou trop ancien';
+  end if;
+  update public.appointments set status = 'arrive', order_id = p_order where id = p_rdv;
+end; $$;
+revoke all on function accueillir_rdv(uuid, uuid) from public, anon;
+grant execute on function accueillir_rdv(uuid, uuid) to authenticated;
+
 -- Jours d'atelier fermés (vacances, examens, sortie…)
 create table if not exists workshop_closures (
   day        date primary key,

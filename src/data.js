@@ -358,6 +358,13 @@ export async function deleteAppointment(id) {
   const { error } = await supabase.from("appointments").delete().eq("id", id);
   if (error) throw error;
 }
+// Accueil d'un rendez-vous : le marque « arrivé » et le lie à l'ordre créé.
+// Fonction SQL accessible à tout compte connecté (étudiants compris), qui ne
+// permet que cela ; les autres modifications restent réservées au personnel.
+export async function accueillirRdv(rdvId, orderId) {
+  const { error } = await supabase.rpc("accueillir_rdv", { p_rdv: rdvId, p_order: orderId });
+  if (error) throw error;
+}
 // Jours d'atelier fermés
 export async function listClosures() {
   const { data, error } = await supabase.from("workshop_closures").select("*").order("day");
